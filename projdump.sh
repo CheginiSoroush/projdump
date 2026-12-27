@@ -51,6 +51,10 @@
 #      auto-loaded; a project-local .projdumprc must be passed explicitly
 #      via --config (an opt-in trust decision, like `source`).
 #    * Runs 100% locally — no network access, no telemetry, ever.
+#    * Secret guard (default ON): sensitive files (.env, *.pem, *.key,
+#      id_rsa*, credentials*, …) are excluded and token-like values in
+#      the remaining content are redacted before anything is written or
+#      copied. --include-secrets disables both, loudly.
 #
 #  EXIT CODES
 #      0  success
@@ -124,6 +128,7 @@ GIT_LOG=0              # include last N commits
 JOBS=0                 # 0 = auto
 SPLIT_TOK=0            # 0 = no splitting
 CONFIG_FILE=""
+INCLUDE_SECRETS=0   # 1 = --include-secrets: disable the secret guard
 
 # ════════════════════════════════════════════════════════════════════════════
 #  Usage
@@ -147,6 +152,9 @@ Selecting files:
   -x, --exclude GLOB     Skip paths matching GLOB (repeatable)
   -i, --include GLOB     Only include paths matching GLOB (repeatable)
       --since REF        Only files changed since a git ref (needs git)
+      --include-secrets  DANGER: include sensitive files (.env, keys, …)
+                         and do NOT redact token-like values. By default
+                         such files are excluded and secrets redacted.
       --max-size N       Skip files larger than N KB (default: ${MAX_FILE_SIZE}, 0 = off)
 
 Ordering & budget:
@@ -304,6 +312,7 @@ while [[ $# -gt 0 ]]; do
     --stdout|-)  STDOUT=1; shift ;;
     --copy)      COPY_MODE="yes"; shift ;;
     --no-copy)   COPY_MODE="no"; shift ;;
+    --include-secrets) INCLUDE_SECRETS=1; shift ;;
     -v|--verbose) VERBOSE=1; shift ;;
     -q|--quiet)  QUIET=1; shift ;;
     --version)   echo "$SCRIPT_NAME v$SCRIPT_VERSION"; exit 0 ;;
@@ -373,6 +382,10 @@ if [[ -n "$SINCE" ]]; then
   if ! git rev-parse --verify --quiet "${SINCE}^{commit}" >/dev/null 2>&1; then
     die "invalid git ref: '$SINCE'"
   fi
+fi
+
+if (( INCLUDE_SECRETS )); then
+  err "⚠⚠ --include-secrets: secret guard DISABLED — sensitive files (.env, keys, credentials) WILL be included and token-like values will NOT be redacted. Do not paste this dump into an LLM or share it."
 fi
 
 PROJECT_NAME="$(basename "$PWD")"
@@ -784,6 +797,194 @@ included() {
   return 1
 }
 
+# ════════════════════════════════════════════════════════════════════════════
+#  Secret guard (default ON; --include-secrets disables it)
+#  1. Sensitive files are excluded from the dump entirely.
+#  2. Token-like values in the remaining content are redacted.
+#  3. A summary at the end names what was excluded/redacted (never values).
+# ════════════════════════════════════════════════════════════════════════════
+declare -a SECRET_EXCLUDED=()
+declare -A SCAN_REDACTIONS=() REDACTED_FILE=()
+REDACT_TMPDIR=""
+
+# sensitive_file <rel-path> → 0 if the file must never be dumped by default.
+# Template env files (.env.example/.sample/.template) are allowed through —
+# their contents still go through redaction.
+sensitive_file() {
+  local base="${1##*/}" lower
+  lower="${base,,}"
+  case "$lower" in
+    .env.example|.env.sample|.env.template) return 1 ;;
+    .env|.env.*) return 0 ;;
+    *.pem|*.key|*.p12|*.pfx|*.keystore|*.jks) return 0 ;;
+    id_rsa*|id_ed25519*|id_ecdsa*|id_dsa*) return 0 ;;
+    credentials*|*secret*) return 0 ;;
+    .npmrc|.netrc|cookies.txt|*.cookies) return 0 ;;
+  esac
+  return 1
+}
+
+# A tracked symlink pointing outside the project (e.g. ~/.ssh/id_ed25519)
+# must not smuggle external files into the dump.
+symlink_escapes() {
+  local f="$1" target
+  [[ -L "$f" ]] || return 1
+  target="$(readlink -f -- "$f" 2>/dev/null)" || return 0
+  case "$target" in
+    "$PWD"/*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+secret_tmpdir() {
+  if [[ -z "$REDACT_TMPDIR" ]]; then
+    REDACT_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/projdump.redact.XXXXXX")"
+  fi
+  printf '%s' "$REDACT_TMPDIR"
+}
+
+# Redaction patterns shared by the python scanner (bytes regexes). The
+# assignment rules keep the key/structure and replace only the value;
+# obvious placeholders (example, changeme, ${VAR}, <...>) are left alone.
+REDACT_PY_PATTERNS="$(cat <<'PY'
+import re
+PLACEHOLDERS = {b'', b'example', b'changeme', b'change-me', b'placeholder',
+                b'your-token', b'your_token', b'xxx', b'...', b'[redacted]',
+                b'null', b'none', b'true', b'false'}
+def _is_placeholder(v):
+    v = v.strip().strip(b'"\'').lower()
+    return v in PLACEHOLDERS or v.startswith(b'${') or v.startswith(b'<') \
+        or b'example' in v or v.startswith(b'your-') or v.startswith(b'your_')
+def redact(data):
+    count = 0
+    def sub(pat, repl, flags=0):
+        nonlocal data, count
+        data, n = re.subn(pat, repl, data, flags=flags)
+        count += n
+    # private key blocks (whole block)
+    sub(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----',
+        b'[REDACTED PRIVATE KEY]', re.DOTALL)
+    # well-known token shapes
+    sub(rb'\bgh[pousr]_[A-Za-z0-9]{20,}\b', b'[REDACTED]')
+    sub(rb'\bgithub_pat_[A-Za-z0-9_]{20,}\b', b'[REDACTED]')
+    sub(rb'\b\d{8,10}:[A-Za-z0-9_-]{35}\b', b'[REDACTED]')          # Telegram bot
+    sub(rb'\bAKIA[0-9A-Z]{16}\b', b'[REDACTED]')                    # AWS access key
+    sub(rb'\bAIza[0-9A-Za-z_-]{35}\b', b'[REDACTED]')               # Google API key
+    sub(rb'\bsk-[A-Za-z0-9_-]{20,}\b', b'[REDACTED]')               # OpenAI-style
+    sub(rb'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b',
+        b'[REDACTED]')                                              # JWT
+    sub(rb'(?i)\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]{10,}', rb'\1 [REDACTED]')
+    # KEY/TOKEN/SECRET/PASSWORD assignments with a quoted value, anywhere
+    def assign_quoted(m):
+        nonlocal count
+        if _is_placeholder(m.group(3)):
+            return m.group(0)
+        count += 1
+        return m.group(1) + m.group(2) + b'[REDACTED]' + m.group(2)
+    data = re.sub(
+        rb"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|auth|credential|passwd|password|private[_-]?key|secret|token)[A-Za-z0-9_.-]*[ \t]*[:=](?!=)[ \t]*)([\"'])((?:(?!\2).){4,}?)\2",
+        assign_quoted, data)
+    # env-style unquoted assignments at line start: NAME=value
+    def assign_env(m):
+        nonlocal count
+        if _is_placeholder(m.group(2)):
+            return m.group(0)
+        count += 1
+        return m.group(1) + b'[REDACTED]'
+    data = re.sub(
+        rb"(?im)^([ \t]*(?:export[ \t]+)?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|auth|credential|passwd|password|private[_-]?key|secret|token)[A-Za-z0-9_.-]*[ \t]*=[ \t]*)([^\s#]{4,})",
+        assign_env, data)
+    return data, count
+PY
+)"
+
+# Fallback redactor for the no-python3 path (sed; counts are approximate —
+# matching lines). Only ever writes to a temp copy, never the original.
+redact_file_sed() { # $1 = src, $2 = dst → prints redaction count
+  local src="$1" dst="$2" n=0
+  n="$(LC_ALL=C grep -c -E 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9_-]{20,}|[0-9]{8,10}:[A-Za-z0-9_-]{35}|[Bb]earer[ \t]+[A-Za-z0-9._~+/=-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_.-]*[ \t]*[:=]' -- "$src" 2>/dev/null || true)"
+  LC_ALL=C sed -E \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\[REDACTED PRIVATE KEY]' \
+    -e 's/gh[pousr]_[A-Za-z0-9]{20,}/[REDACTED]/g' \
+    -e 's/github_pat_[A-Za-z0-9_]{20,}/[REDACTED]/g' \
+    -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
+    -e 's/AIza[0-9A-Za-z_-]{35}/[REDACTED]/g' \
+    -e 's/sk-[A-Za-z0-9_-]{20,}/[REDACTED]/g' \
+    -e 's/[0-9]{8,10}:[A-Za-z0-9_-]{35}/[REDACTED]/g' \
+    -e 's/([Bb]earer)[ \t]+[A-Za-z0-9._~+\/=-]{10,}/\1 [REDACTED]/g' \
+    -e 's/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/[REDACTED]/g' \
+    -e "s/([A-Za-z0-9_.-]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_.-]*[ \t]*[:=][ \t]*)([\"'])[^\"']{4,}\3/\1\3[REDACTED]\3/gI" \
+    -e 's/^([ \t]*(export[ \t]+)?[A-Za-z0-9_.-]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_.-]*[ \t]*=[ \t]*)[^ \t#]{4,}/\1[REDACTED]/I' \
+    -- "$src" >"$dst"
+  printf '%s' "${n:-0}"
+}
+
+# ensure_redacted <file> <rel> — for files the batch scanner did not redact
+# (no-python3 fallback, over-cap survivors). Creates a temp redacted copy
+# only when something was actually redacted.
+ensure_redacted() {
+  local f="$1" rel="$2"
+  (( INCLUDE_SECRETS )) && return 0
+  [[ -n "${REDACTED_FILE[$rel]:-}" ]] && return 0
+  [[ -n "${SCAN_REDACTIONS[$rel]+x}" ]] && return 0   # scanner already did it
+  local dir dst count
+  dir="$(secret_tmpdir)"
+  dst="$dir/$(printf '%s' "$rel" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_').$RANDOM"
+  if (( HAVE_PY3 )); then
+    count="$(REDACT_SRC="$f" REDACT_DST="$dst" python3 -c "
+import os
+$REDACT_PY_PATTERNS
+data = open(os.environ['REDACT_SRC'], 'rb').read()
+out, n = redact(data)
+if n:
+    open(os.environ['REDACT_DST'], 'wb').write(out)
+print(n)
+" 2>/dev/null || printf '0')"
+  else
+    count="$(redact_file_sed "$f" "$dst")"
+  fi
+  SCAN_REDACTIONS["$rel"]="${count:-0}"
+  if (( ${count:-0} > 0 )) && [[ -f "$dst" ]]; then
+    REDACTED_FILE["$rel"]="$dst"
+  else
+    rm -f -- "$dst"
+  fi
+  return 0
+}
+
+# content_path <file> <rel> → REPLY = file to actually emit (redacted copy
+# when one exists, otherwise the original).
+content_path() {
+  REPLY="${REDACTED_FILE[$2]:-$1}"
+}
+
+total_redactions() {
+  local f rel total=0
+  for f in "${FILES[@]}"; do
+    rel="${f#./}"
+    total=$(( total + ${SCAN_REDACTIONS[$rel]:-0} ))
+  done
+  printf '%s' "$total"
+}
+
+# End-of-run secret-guard summary (stderr; names/counts only, never values).
+secret_report() {
+  if (( INCLUDE_SECRETS )); then
+    err "⚠⚠ secret guard was DISABLED (--include-secrets): this dump may contain live secrets."
+    return 0
+  fi
+  local n_redact
+  n_redact="$(total_redactions)"
+  if (( ${#SECRET_EXCLUDED[@]} )); then
+    err "⚠ Secret guard: excluded ${#SECRET_EXCLUDED[@]} sensitive file(s): ${SECRET_EXCLUDED[*]}"
+    err "  (use --include-secrets only if you really mean to share them)"
+  fi
+  if (( n_redact > 0 )); then
+    err "⚠ Secret guard: redacted ${n_redact} token-like value(s) in the dumped content."
+  fi
+  return 0
+}
+
 # Verbose bookkeeping: skip <path> <reason>
 declare -A SKIPPED=()
 SKIPPED_TOTAL=0
@@ -812,6 +1013,10 @@ SCAN_PY="$(cat <<'PY'
 import sys, os, re, json
 argv = sys.argv[1:]
 maxb = int(argv[0]); mode = argv[1]; sent = argv[2]
+do_redact = argv[3] == '1'; redact_dir = argv[4]
+if do_redact:
+    exec(os.environ['PD_REDACT_PATTERNS'])  # defines redact(data) -> (data, n)
+counter = 0
 out = sys.stdout.buffer
 W = out.write
 fence_re = re.compile(rb'`{3,}')
@@ -822,16 +1027,23 @@ for p in sys.stdin.buffer.read().split(b'\x00'):
         continue
     try:
         size = os.stat(p).st_size
-        flags = 0; lines = 0; fence = 0; jc = None
+        flags = 0; lines = 0; fence = 0; jc = None; nred = 0; rpath = ''
         if size > 0:
             if size > maxb:
-                flags = 8
+                flags = 8; nred = -1  # not scanned: bash redacts lazily
             else:
                 with open(p, 'rb') as fh:
                     data = fh.read()
                 if b'\x00' in data:
                     flags = 1
                 else:
+                    if do_redact:
+                        data, nred = redact(data)
+                        if nred and mode != 'json':
+                            counter += 1
+                            rpath = os.path.join(redact_dir, 'r%d' % counter)
+                            with open(rpath, 'wb') as fh:
+                                fh.write(data)
                     lines = data.count(b'\n')
                     if data[-1:] != b'\n':
                         flags = 2; lines += 1
@@ -848,11 +1060,14 @@ for p in sys.stdin.buffer.read().split(b'\x00'):
         W(str(lines).encode()); W(b'\x00')
         W(str(flags).encode()); W(b'\x00')
         W(str(fence).encode()); W(b'\x00')
+        W(str(nred).encode()); W(b'\x00')
+        emit(rpath.encode())
         if mode == 'json':
             W(jc.encode() if jc is not None else b'""'); W(b'\x00')
     except OSError:
         emit(p); W(b'-1'); W(b'\x00'); W(b'0'); W(b'\x00')
         W(b'16'); W(b'\x00'); W(b'0'); W(b'\x00')
+        W(b'0'); W(b'\x00'); emit(b'')
 W(sent.encode()); W(b'\x00')
 out.flush()
 PY
@@ -874,7 +1089,7 @@ scan_cap_bytes() {
 scan_all() {
   local -a cand=("$@")
   (( ${#cand[@]} )) || return 0
-  local p sz ln fl fc rel jc SENT="PROJDUMP_SCAN_DONE_$$_$RANDOM"
+  local p sz ln fl fc rel jc nred rpath SENT="PROJDUMP_SCAN_DONE_$$_$RANDOM"
 
   if (( HAVE_PY3 )); then
     local mode=none done_seen=0
@@ -883,8 +1098,12 @@ scan_all() {
     # The sentinel is a single NUL-terminated field: when it arrives, the
     # NEXT read in this chain hits EOF and the loop exits — so the sentinel
     # check happens after the loop (p keeps the last-read value).
+    local redact_flag=1
+    (( INCLUDE_SECRETS )) && redact_flag=0
+    if (( redact_flag )); then secret_tmpdir >/dev/null; fi
     while IFS= read -r -d '' p && IFS= read -r -d '' sz && IFS= read -r -d '' ln \
-       && IFS= read -r -d '' fl && IFS= read -r -d '' fc; do
+       && IFS= read -r -d '' fl && IFS= read -r -d '' fc \
+       && IFS= read -r -d '' nred && IFS= read -r -d '' rpath; do
       if [[ "$p" == "$SENT" ]]; then done_seen=1; break; fi
       if [[ "$sz" == "-1" ]]; then fl=$(( fl | SCANF_MISSING )); sz=0; fi
       rel="${p#./}"
@@ -892,11 +1111,13 @@ scan_all() {
       SCAN_LINES["$rel"]="$ln"
       SCAN_FLAGS["$rel"]="$fl"
       SCAN_FENCE["$rel"]="$fc"
+      if (( nred >= 0 )); then SCAN_REDACTIONS["$rel"]="$nred"; fi
+      if [[ -n "$rpath" ]]; then REDACTED_FILE["$rel"]="$rpath"; fi
       if [[ "$mode" == "json" ]]; then
         IFS= read -r -d '' jc || true
         SCAN_JSONC["$rel"]="$jc"
       fi
-    done < <(printf '%s\0' "${cand[@]}" | python3 -c "$SCAN_PY" "$(scan_cap_bytes)" "$mode" "$SENT" 2>/dev/null)
+    done < <(printf '%s\0' "${cand[@]}" | PD_REDACT_PATTERNS="$REDACT_PY_PATTERNS" python3 -c "$SCAN_PY" "$(scan_cap_bytes)" "$mode" "$SENT" "$redact_flag" "${REDACT_TMPDIR:-/tmp}" 2>/dev/null)
     [[ "${p:-}" == "$SENT" ]] && done_seen=1
     (( done_seen )) || die "internal error: python3 scanner failed — please report this bug"
     return 0
@@ -1006,6 +1227,16 @@ prepare_files() {
     rel="${f#./}"
     if [[ ! -f "$f" ]]; then skip "$rel" "not a regular file"; continue; fi
     if [[ -n "$OUT_REL" && "$rel" == "$OUT_REL" ]]; then skip "$rel" "output file"; continue; fi
+    if (( ! INCLUDE_SECRETS )) && sensitive_file "$rel"; then
+      SECRET_EXCLUDED+=("$rel")
+      skip "$rel" "sensitive file (secret guard; --include-secrets to include)"
+      continue
+    fi
+    if (( ! INCLUDE_SECRETS )) && symlink_escapes "$f"; then
+      SECRET_EXCLUDED+=("$rel")
+      skip "$rel" "symlink outside project (secret guard)"
+      continue
+    fi
     if (( ${#EXCLUDES[@]} )) && excluded "$f"; then skip "$rel" "excluded"; continue; fi
     if (( ${#INCLUDES[@]} )) && ! included "$f"; then skip "$rel" "not included"; continue; fi
     if (( ${#EXT_ALLOWED[@]} )); then
@@ -1049,6 +1280,7 @@ prepare_files() {
       fl="${SCAN_FLAGS["$rel"]:-0}"
     fi
     LINES["$rel"]="${SCAN_LINES[$rel]:-0}"
+    ensure_redacted "$f" "$rel"
     lang_of "$f"; LANG_OF["$rel"]="$REPLY"
     FILES+=("$f")
   done
@@ -1339,7 +1571,8 @@ write_file_md() {
   echo "### \`$rel\`"
   echo
   echo "${REPLY}${LANG_OF["$rel"]:-text}"
-  cat -- "$f"
+  content_path "$f" "$rel"
+  cat -- "$REPLY"
   # only pad when the file has no trailing newline, so we don't invent a blank line
   if (( ${SCAN_FLAGS["$rel"]:-0} & SCANF_PADNL )); then echo; fi
   echo "$REPLY"
@@ -1501,10 +1734,11 @@ run_dump() {
         echo "    <![CDATA["
         # A literal ]]> inside the file would close the CDATA section early,
         # so split it: "]]" + "><![CDATA[" + ">"
+        content_path "$f" "$rel"
         if (( ${SCAN_FLAGS["$rel"]:-0} & SCANF_CDATA )); then
-          sed 's/]]>/]]]]><![CDATA[>/g' -- "$f"
+          sed 's/]]>/]]]]><![CDATA[>/g' -- "$REPLY"
         else
-          cat -- "$f"
+          cat -- "$REPLY"
         fi
         echo
         echo "    ]]>"
@@ -1564,7 +1798,8 @@ run_dump() {
         # jq/python3/awk per file when the scanner couldn't encode.
         jc="${SCAN_JSONC[$rel]:-}"
         if [[ -z "$jc" ]]; then
-          jc="$(json_escape_file "$f")"
+          content_path "$f" "$rel"
+          jc="$(json_escape_file "$REPLY")"
         fi
         json_escape "$rel"; local j_rel="$REPLY"
         json_escape "${LANG_OF["$rel"]:-text}"; local j_lang="$REPLY"
@@ -1608,6 +1843,7 @@ run_dump() {
 TMP_OUT=""
 cleanup() {
   [[ -n "$TMP_OUT" ]] && rm -f -- "$TMP_OUT"
+  [[ -n "$REDACT_TMPDIR" ]] && rm -rf -- "$REDACT_TMPDIR"
   # bash uses the EXIT trap's last status as the script's exit status —
   # without this, a successful run would exit 1 whenever TMP_OUT was empty.
   return 0
@@ -1657,6 +1893,7 @@ fi
 
 if (( LIST_ONLY )); then
   run_list
+  secret_report
   exit 0
 fi
 
@@ -1720,6 +1957,7 @@ if (( ! QUIET )); then
     inf "  (${SKIPPED_TOTAL} files skipped — rerun with --verbose for details)"
   fi
 fi
+secret_report
 
 # ─── Clipboard ───────────────────────────────────────────────────────────────
 copy_to_clipboard() {
