@@ -111,13 +111,14 @@ PY
   [[ "$output" == *"add two.txt"* ]]
 }
 
-@test "names: leading-dot files are included" {
+@test "names: leading-dot files are included (but .env is secret-guarded)" {
   a .env 'SECRET=1'
   a .editorconfig 'root = true'
   run_pd --no-tree
   [ "$status" -eq 0 ]
-  [[ "$output" == *".env"* ]]
   [[ "$output" == *".editorconfig"* ]]
+  [[ "$output" != *"SECRET=1"* ]]
+  [[ "$output" == *"Secret guard: excluded"* ]]
 }
 
 @test "names: unicode filenames survive" {

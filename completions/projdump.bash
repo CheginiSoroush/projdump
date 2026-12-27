@@ -19,7 +19,7 @@ _projdump() {
   local opts="-o --output -f --format --split -e --ext-only -x --exclude \
 -i --include --since --sort --tokens-budget --model --list-models --max-size \
 --no-tree --tree-depth --note --git-log -j --jobs --config --no-config \
---list --dry-run --stdout --copy --no-copy -v --verbose -q --quiet \
+--include-secrets --list --dry-run --stdout --copy --no-copy -v --verbose -q --quiet \
 --version -h --help"
   local exts="sh bash bats py js ts tsx go rs c cpp java rb php html css md json yml yaml toml sql xml"
   local sizes="10 50 100 200 500 1000 2000"                 # KB (--max-size)

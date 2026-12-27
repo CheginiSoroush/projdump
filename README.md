@@ -72,6 +72,7 @@ tree in a single pass instead of forking ~6 helpers per file.
 - 📊 Summary with file count, lines, size and the (weighted) token estimate
 - 🛡️ Safe fences and CDATA escaping — a dump can never break itself
 - ⚡ Uses `git ls-files` in repos, so `.gitignore` is respected; best-effort `.gitignore` handling outside repos too
+- 🛡️ **Secret guard (default on)** — sensitive files (`.env`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, …) are excluded and token-like values in the remaining content are redacted before anything is written or copied; a summary names what was excluded/redacted. `--include-secrets` disables it, loudly
 - 🩺 `--verbose` — explains exactly why each file was skipped
 - 🔍 `--list` dry run — preview exactly what would be dumped
 - 🌐 [Bilingual docs site](https://cheginisoroush.github.io/projdump/) — interactive command builder, ⌘/Ctrl+K search (58 entries incl. every flag, recipe and playground preset), a cookbook of copy-paste recipes (with *Copy all* / *Download .sh* one-clicks, per-recipe 🔗 copy-link buttons and shareable `?recipe=RX` / `#recipe=RX` deep links that auto-run the recipe on load), a **simulated terminal playground** (try the CLI in your browser, nothing to install — hit **▶ demo** for a hands-free run or **⬇ transcript** to save the session), a `?` keyboard-shortcuts cheat sheet, a downloadable cheat sheet, and a token-estimator widget (English + فارسی, dark/light)
@@ -149,6 +150,7 @@ projdump -q                           # quiet: no summary line
 | `-j, --jobs N` | Parallel workers for fallback probing (default: auto) |
 | `--config FILE` | Use this config file (default: XDG config; project-local `.projdumprc` is never auto-sourced) |
 | `--no-config` | Ignore all config files |
+| `--include-secrets` | ⚠️ Disable the secret guard: include sensitive files and skip redaction |
 | `--list` | Dry run: print what would be dumped, then exit |
 | `--stdout` | Write to stdout instead of a file |
 | `--copy` / `--no-copy` | Force / disable clipboard copy |

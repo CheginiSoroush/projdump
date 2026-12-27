@@ -30,6 +30,7 @@ _projdump() {
     '--stdout[write the dump to stdout instead of a file]'
     '--copy[force clipboard copy]'
     '--no-copy[disable clipboard copy]'
+    '--include-secrets[DANGER: include sensitive files and skip redaction]'
     '(-v --verbose)'{-v,--verbose}'[explain skipped files on stderr]'
     '(-q --quiet)'{-q,--quiet}'[do not print the summary]'
     '--version[show version]'
