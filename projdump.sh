@@ -122,6 +122,7 @@ SORT_KEY="name"        # name | size | size-desc | ext
 NOTE=""
 EXCLUDES=()
 INCLUDES=()
+ALLOW_FILES=()        # --allow-file PATH — exact-path overrides of the secret-guard name heuristic
 COPY_MODE="auto"       # auto | yes | no
 TREE_DEPTH=0           # 0 = unlimited
 GIT_LOG=0              # include last N commits
@@ -155,6 +156,11 @@ Selecting files:
       --include-secrets  DANGER: include sensitive files (.env, keys, …)
                          and do NOT redact token-like values. By default
                          such files are excluded and secrets redacted.
+      --allow-file PATH  Include this file even though its NAME looks
+                         sensitive (repeatable; exact path, no globs).
+                         Only overrides the name heuristic (e.g. a file
+                         called secret-utils.ts); .env/keys stay excluded
+                         and token-like values are still redacted.
       --max-size N       Skip files larger than N KB (default: ${MAX_FILE_SIZE}, 0 = off)
 
 Ordering & budget:
@@ -232,7 +238,7 @@ require_value() {
 #  Config file — sourced BEFORE flag parsing so flags win.
 #  Recognised keys: FORMAT, MAX_FILE_SIZE, EXT_FILTER, SHOW_TREE, TREE_DEPTH,
 #  SORT_KEY, BUDGET (alias TOKENS_BUDGET), NOTE, EXCLUDES=(…), INCLUDES=(…),
-#  COPY_MODE, GIT_LOG, JOBS, SPLIT, MODEL.
+#  ALLOW_FILES=(…), COPY_MODE, GIT_LOG, JOBS, SPLIT, MODEL.
 #
 #  SECURITY (v2.0.1): a config file is executable shell code, so it is never
 #  loaded from the project being dumped. Only the user's own XDG config is
@@ -313,6 +319,7 @@ while [[ $# -gt 0 ]]; do
     --copy)      COPY_MODE="yes"; shift ;;
     --no-copy)   COPY_MODE="no"; shift ;;
     --include-secrets) INCLUDE_SECRETS=1; shift ;;
+    --allow-file) require_value "$@"; ALLOW_FILES+=("$2"); shift 2 ;;
     -v|--verbose) VERBOSE=1; shift ;;
     -q|--quiet)  QUIET=1; shift ;;
     --version)   echo "$SCRIPT_NAME v$SCRIPT_VERSION"; exit 0 ;;
@@ -335,6 +342,12 @@ case "$FORMAT" in md|xml|json) ;; *) die "Unknown format: '$FORMAT' (use md, xml
 [[ "$GIT_LOG" =~ ^[0-9]+$ ]] || die "--git-log expects a number, got '$GIT_LOG'"
 [[ "$JOBS" =~ ^[0-9]+$ ]] || die "--jobs expects a number, got '$JOBS'"
 case "$SORT_KEY" in name|size|size-desc|ext) ;; *) die "Unknown sort key: '$SORT_KEY' (use name, size, size-desc or ext)" ;; esac
+
+for a in "${ALLOW_FILES[@]}"; do
+  [[ "$a" == *'*'* || "$a" == *'?'* || "$a" == *'['* ]] \
+    && die "--allow-file expects an exact path, not a pattern: '$a' (use --include for globs)"
+  [[ "$a" == /* ]] && die "--allow-file expects a project-relative path: '$a'"
+done
 
 if [[ -n "$SPLIT_RAW" ]]; then
   case "$SPLIT_RAW" in
@@ -824,6 +837,30 @@ sensitive_file() {
   return 1
 }
 
+# The broad name rules (`credentials*|*secret*`) are the only ones that
+# regularly hit false positives on ordinary code and docs — secret-utils.ts,
+# secrets.md, test/secrets.bats. They stay ON by default, but --allow-file
+# can override them per exact path. Every other rule above (.env, *.pem,
+# id_rsa*, .npmrc, …) is never overridable that way.
+sensitive_file_heuristic() {
+  local lower="${1##*/}"; lower="${lower,,}"
+  case "$lower" in
+    credentials*|*secret*) return 0 ;;
+  esac
+  return 1
+}
+
+# allow_file <rel-path> → 0 when the user explicitly named this exact path
+# with --allow-file (glob characters are rejected at parse time).
+ALLOWED_BY_NAME=()   # files actually rescued by --allow-file
+allow_file() {
+  local p
+  for p in "${ALLOW_FILES[@]}"; do
+    [[ "$1" == "${p#./}" ]] && return 0
+  done
+  return 1
+}
+
 # A tracked symlink pointing outside the project (e.g. ~/.ssh/id_ed25519)
 # must not smuggle external files into the dump.
 symlink_escapes() {
@@ -855,7 +892,18 @@ def _is_placeholder(v):
     v = v.strip().strip(b'"\'').lower()
     return v in PLACEHOLDERS or v.startswith(b'${') or v.startswith(b'<') \
         or b'example' in v or v.startswith(b'your-') or v.startswith(b'your_')
+# Fast path: every pattern below needs one of these markers, so one linear
+# scan can skip the full regex passes when none is present. Without it the
+# quoted-assignment pattern backtracks quadratically inside long runs of
+# name characters, turning one big token-less file into minutes of CPU
+# (audit follow-up: bats test/ hung on the 450 KB --model fixture).
+_FAST_LIT = re.compile(rb'gh[pousr]_|github_pat_|[0-9]{8,10}:|AKIA|AIza|sk-|eyJ')
+_FAST_KW = re.compile(rb'api[_-]?key|access[_-]?token|auth|credential|passwd|'
+                     rb'password|private[_-]?key|secret|token|bearer', re.I)
 def redact(data):
+    if b'PRIVATE KEY' not in data and not _FAST_LIT.search(data) \
+            and not _FAST_KW.search(data):
+        return data, 0          # nothing below can match — done in O(n)
     count = 0
     def sub(pat, repl, flags=0):
         nonlocal data, count
@@ -874,15 +922,18 @@ def redact(data):
     sub(rb'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b',
         b'[REDACTED]')                                              # JWT
     sub(rb'(?i)\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]{10,}', rb'\1 [REDACTED]')
-    # KEY/TOKEN/SECRET/PASSWORD assignments with a quoted value, anywhere
+    # KEY/TOKEN/SECRET/PASSWORD assignments with a quoted value, anywhere.
+    # The name is anchored to its first character (^|[^name-char]) so the
+    # leading [A-Za-z0-9_.-]* cannot restart the scan mid-word and make the
+    # pattern backtrack quadratically; the leftmost match is unchanged.
     def assign_quoted(m):
         nonlocal count
-        if _is_placeholder(m.group(3)):
+        if _is_placeholder(m.group(4)):
             return m.group(0)
         count += 1
-        return m.group(1) + m.group(2) + b'[REDACTED]' + m.group(2)
+        return m.group(1) + m.group(2) + m.group(3) + b'[REDACTED]' + m.group(3)
     data = re.sub(
-        rb"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|auth|credential|passwd|password|private[_-]?key|secret|token)[A-Za-z0-9_.-]*[ \t]*[:=](?!=)[ \t]*)([\"'])((?:(?!\2).){4,}?)\2",
+        rb"(?i)(^|[^A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|auth|credential|passwd|password|private[_-]?key|secret|token)[A-Za-z0-9_.-]*[ \t]*[:=](?!=)[ \t]*)([\"'])((?:(?!\3).){4,}?)\3",
         assign_quoted, data)
     # env-style unquoted assignments at line start: NAME=value
     def assign_env(m):
@@ -979,6 +1030,18 @@ secret_report() {
     err "⚠ Secret guard: excluded ${#SECRET_EXCLUDED[@]} sensitive file(s): ${SECRET_EXCLUDED[*]}"
     err "  (use --include-secrets only if you really mean to share them)"
   fi
+  if (( ${#ALLOWED_BY_NAME[@]} )); then
+    err "⚠ Secret guard: included ${#ALLOWED_BY_NAME[@]} file(s) you explicitly allowed by name: ${ALLOWED_BY_NAME[*]}"
+    err "  (--allow-file overrides only the name heuristic; token-like values were still redacted)"
+  fi
+  local af f af_used
+  for af in "${ALLOW_FILES[@]}"; do
+    af_used=0
+    for f in "${FILES[@]}"; do
+      [[ "$f" == "${af#./}" || "$f" == "./${af#./}" ]] && { af_used=1; break; }
+    done
+    (( af_used )) || err "⚠ --allow-file '${af}' did not make it into the dump (typo, or it was excluded by another rule/filter)"
+  done
   if (( n_redact > 0 )); then
     err "⚠ Secret guard: redacted ${n_redact} token-like value(s) in the dumped content."
   fi
@@ -1228,9 +1291,15 @@ prepare_files() {
     if [[ ! -f "$f" ]]; then skip "$rel" "not a regular file"; continue; fi
     if [[ -n "$OUT_REL" && "$rel" == "$OUT_REL" ]]; then skip "$rel" "output file"; continue; fi
     if (( ! INCLUDE_SECRETS )) && sensitive_file "$rel"; then
-      SECRET_EXCLUDED+=("$rel")
-      skip "$rel" "sensitive file (secret guard; --include-secrets to include)"
-      continue
+      if sensitive_file_heuristic "$rel" && allow_file "$rel"; then
+        # explicitly allowed by name: falls through to the other filters —
+        # the content is still scanned and token-like values are redacted
+        ALLOWED_BY_NAME+=("$rel")
+      else
+        SECRET_EXCLUDED+=("$rel")
+        skip "$rel" "sensitive file (secret guard; --allow-file for a name-only false positive)"
+        continue
+      fi
     fi
     if (( ! INCLUDE_SECRETS )) && symlink_escapes "$f"; then
       SECRET_EXCLUDED+=("$rel")
