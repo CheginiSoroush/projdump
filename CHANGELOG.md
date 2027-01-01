@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 🔒 Security
+
+- **Secret-guard redaction is linear-time now** (audit follow-up). The
+  quoted-assignment pattern could backtrack quadratically inside long runs of
+  word characters, so one large file with no secrets at all burned minutes of
+  CPU — the `--model` test fixture (450 KB of `a`s) alone took ~an hour in CI.
+  A fast-path marker scan now skips the regex passes when nothing can match,
+  and the name part is anchored so the pattern cannot restart mid-word.
+  Redaction output is byte-identical (differential-tested on 4000+ cases)
+- **`--allow-file PATH`** — a narrow escape hatch for files the secret guard
+  excludes only by *name* (`secret-utils.ts`, `secrets.md`, …): exact paths,
+  repeatable, no globs. The high-confidence rules (`.env`, `*.pem`, `id_rsa*`,
+  `.npmrc`, …) stay absolute, symlinks escaping the project are still excluded,
+  and token-like values inside the allowed file are still redacted. Previously
+  the only option was `--include-secrets`, which disables the whole guard
+- **Supply chain:** GitHub Actions are pinned to full commit SHAs
+  (`actions/checkout@v4.4.0`, `ludeeus/action-shellcheck@2.0.0`,
+  `softprops/action-gh-release@v2.6.2`) and Dependabot checks weekly for updates
+
+### 🐛 Fixed
+
+- `projdump.sh` lost its executable bit in the #1 merge, which broke the CI
+  smoke jobs (`./projdump.sh: Permission denied`) — restored
+
 ## [2.0.2] - 2026-10-14
 
 ### 🐛 Fixed
