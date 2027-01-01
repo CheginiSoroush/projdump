@@ -43,7 +43,7 @@
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://cheginisoroush.github.io/projdump/",
   "description": "Dump an entire project into a single Markdown, XML or JSON file, ready to paste into AI chatbots.",
-  "softwareVersion": "2.0.1"
+  "softwareVersion": "2.0.2"
 }
 </script>
 <style>
@@ -664,7 +664,7 @@ html[dir="rtl"] .kbd-row{flex-direction:row}
       </div>
     </div>
     <div class="stats reveal" id="stats">
-      <div class="stat"><b data-count="71">71</b><span data-i18n="stats.tests">tests, all green</span></div>
+      <div class="stat"><b data-count="83">83</b><span data-i18n="stats.tests">tests, all green</span></div>
       <div class="stat"><b data-count="120" data-suffix="+">120+</b><span data-i18n="stats.langs">languages tagged</span></div>
       <div class="stat"><b data-count="3">3</b><span data-i18n="stats.formats">output formats</span></div>
       <div class="stat"><b data-count="0">0</b><span data-i18n="stats.deps">hard dependencies</span></div>
@@ -717,7 +717,7 @@ html[dir="rtl"] .kbd-row{flex-direction:row}
     <div class="section-head reveal">
       <span class="tag" data-i18n="features.tag">Features</span>
       <h2 id="featuresTitle" data-i18n="features.title">Everything you need to brief an AI</h2>
-      <p data-i18n="features.sub">One binary-free script, obsessively polished: 10+ bugs squashed, 71 tests, shellcheck-clean.</p>
+      <p data-i18n="features.sub">One binary-free script, obsessively polished: 10+ bugs squashed, 83 tests, shellcheck-clean.</p>
     </div>
     <div class="features">
       <div class="feature reveal"><div class="f-icon">🌳</div><h3 data-i18n="f1.t">Directory tree</h3><p data-i18n="f1.d">Drawn by a built-in pure-bash renderer — no tree(1) dependency — with --tree-depth support, so the AI always sees the project layout.</p></div>
@@ -1283,7 +1283,7 @@ jobs:
           <tr><td><span class="en-only">.gitignore honoured automatically</span><span class="fa-only">رعایت خودکار .gitignore</span></td><td class="sym yes">✓</td><td class="sym no">✗</td><td class="sym mid">~</td></tr>
           <tr><td><span class="en-only">md + xml + json from one tool</span><span class="fa-only">md + xml + json از یک ابزار</span></td><td class="sym yes">✓</td><td class="sym no">✗</td><td class="sym mid">~</td></tr>
           <tr><td><span class="en-only">Auto-clipboard on every platform</span><span class="fa-only">کپی خودکار در همهٔ پلتفرم‌ها</span></td><td class="sym yes">✓</td><td class="sym mid">~</td><td class="sym mid">~</td></tr>
-          <tr><td><span class="en-only">71 green tests, shellcheck-clean</span><span class="fa-only">۷۱ تست سبز، بدون خطای ShellCheck</span></td><td class="sym yes">✓</td><td class="sym na">—</td><td class="sym mid">~</td></tr>
+          <tr><td><span class="en-only">83 green tests, shellcheck-clean</span><span class="fa-only">۸۳ تست سبز، بدون خطای ShellCheck</span></td><td class="sym yes">✓</td><td class="sym na">—</td><td class="sym mid">~</td></tr>
         </tbody>
       </table>
     </div>
@@ -1506,7 +1506,7 @@ jobs:
       'stats.formats': 'output formats', 'stats.deps': 'hard dependencies',
       'features.tag': 'Features',
       'features.title': 'Everything you need to brief an AI',
-      'features.sub': 'One dependency-free script, obsessively polished: 10+ bugs squashed, 71 tests, shellcheck-clean.',
+      'features.sub': 'One dependency-free script, obsessively polished: 10+ bugs squashed, 83 tests, shellcheck-clean.',
       'f1.t': 'Directory tree', 'f1.d': 'Drawn by a built-in pure-bash renderer — no tree(1) dependency — with --tree-depth support, so the AI always sees the project layout.',
       'f2.t': '120+ language tags', 'f2.d': 'Every fenced block gets the right language tag, so Markdown and XML dumps render with proper highlighting.',
       'f3.t': 'Precision filters', 'f3.d': 'repeatable globs, byte-accurate --max-size, .gitignore respected in git repos.',
@@ -1618,7 +1618,7 @@ jobs:
       'nav.features': 'امکانات', 'nav.install': 'نصب', 'nav.builder': 'سازندهٔ دستور',
       'nav.formats': 'قالب‌ها', 'nav.options': 'گزینه‌ها', 'nav.deploy': 'انتشار',
       'nav.faq': 'سؤالات', 'nav.star': 'ستاره',
-      'hero.kicker': 'نسخهٔ ۲٫۰٫۱ · بش خالص · MIT',
+      'hero.kicker': 'نسخهٔ ۲٫۰٫۲ · بش خالص · MIT',
       'hero.title1': 'کل کدبیز شما.', 'hero.title2': 'یک فایل. آمادهٔ هوش مصنوعی.',
       'hero.lead': 'پروج‌دامپ هر پروژه‌ای — درخت دایرکتوری، سورس‌ها و آمار — را در یک فایل Markdown، XML یا JSON بسته‌بندی می‌کند تا مستقیم در Claude، ChatGPT، DeepSeek یا Gemini بیندازید. بدون وابستگی. با یک دستور.',
       'hero.cta1': 'شروع کنید', 'hero.cta2': 'ستاره در گیت‌هاب',
@@ -1629,7 +1629,7 @@ jobs:
       'stats.formats': 'قالب خروجی', 'stats.deps': 'وابستگی اجباری',
       'features.tag': 'امکانات',
       'features.title': 'هر آنچه برای آماده‌سازی هوش مصنوعی لازم دارید',
-      'features.sub': 'یک اسکریپت بدون وابستگی، وسواس‌گونه صیقل‌خورده: بیش از ۱۰ باگ ریشه‌کن‌شده، ۷۱ تست، بدون خطای ShellCheck.',
+      'features.sub': 'یک اسکریپت بدون وابستگی، وسواس‌گونه صیقل‌خورده: بیش از ۱۰ باگ ریشه‌کن‌شده، ۸۳ تست، بدون خطای ShellCheck.',
       'f1.t': 'درخت دایرکتوری', 'f1.d': 'درخت با رندرکنندهٔ داخلی و تمام‌بش رسم می‌شود — بدون هیچ وابستگی به tree — و ‎--tree-depth هم دارد تا هوش مصنوعی همیشه ساختار پروژه را ببیند.',
       'f2.t': 'تگ برای ۱۲۰+ زبان', 'f2.d': 'هر بلوک کد تگ زبان درست را می‌گیرد تا هایلایت Markdown و XML تمیز باشد.',
       'f3.t': 'فیلترهای دقیق', 'f3.d': 'گلوب‌های قابل تکرار، ‎--max-size دقیق در سطح بایت و احترام به .gitignore در مخازن گیت.',
