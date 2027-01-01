@@ -13,7 +13,7 @@ Markdown، XML یا JSON می‌ریزد تا مستقیم در **Claude**، **C
 [![CI](https://github.com/CheginiSoroush/projdump/actions/workflows/ci.yml/badge.svg)](https://github.com/CheginiSoroush/projdump/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![bash](https://img.shields.io/badge/bash-5.0%2B-4EAA25?logo=gnu-bash&logoColor=white)](https://www.gnu.org/software/bash/)
-[![tests](https://img.shields.io/badge/tests-71%20passing-2EA043)](test/)
+[![tests](https://img.shields.io/badge/tests-83%20passing-2EA043)](test/)
 [![shellcheck](https://img.shields.io/badge/shellcheck-clean-2EA043?logo=shell&logoColor=white)](.shellcheckrc)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![Docs](https://img.shields.io/badge/docs-live%20site-34D399?logo=githubpages&logoColor=white)](https://cheginisoroush.github.io/projdump/)
@@ -255,7 +255,7 @@ git clone --depth 1 https://github.com/bats-core/bats-core.git
 bats-core/bin/bats test/          # اختیاری: jq، shellcheck
 ```
 
-**۷۱ تست کاربردی** هر سه قالب، نام‌های فایل متخاصم (گیومه، خط جدید، بک‌تیک، `<>&`)،
+**۸۳ تست کاربردی** هر سه قالب، نام‌های فایل متخاصم (گیومه، خط جدید، بک‌تیک، `<>&`)،
 فایل تنظیمات، پیش‌تنظیم مدل‌ها، بخش‌های `--split`، توکن‌های وزنی و دقت بایتیِ همهٔ
 فیلترها را پوشش می‌دهد.
 
