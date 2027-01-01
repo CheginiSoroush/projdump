@@ -102,3 +102,42 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" != *"Secret guard"* ]]
 }
+
+@test "secrets: name-heuristic files are excluded by default" {
+  a src/secret-utils.ts 'export const mask = (s: string) => "[REDACTED]";'
+  a docs/secrets.md '# Rotating secrets'
+  run_pd --no-tree
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"export const mask"* ]]
+  [[ "$output" != *"Rotating secrets"* ]]
+  [[ "$output" == *"excluded 2 sensitive file(s)"* ]]
+}
+
+@test "secrets: --allow-file overrides only the name heuristic" {
+  a src/secret-utils.ts 'export const mask = (s: string) => "[REDACTED]";'
+  a .env 'API_KEY=fake-env-value-123456'
+  run_pd --no-tree --allow-file src/secret-utils.ts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"export const mask"* ]]          # allowed file included
+  [[ "$output" != *"fake-env-value-123456"* ]]      # .env stays excluded
+  [[ "$output" == *"excluded 1 sensitive file(s)"* ]]
+  [[ "$output" == *"allowed by name"* ]]
+}
+
+@test "secrets: --allow-file still redacts token-like values" {
+  a src/secret-utils.ts 'token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"'
+  run_pd --no-tree --allow-file src/secret-utils.ts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"secret-utils.ts"* ]]
+  [[ "$output" != *"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ"* ]]
+  [[ "$output" == *"[REDACTED]"* ]]
+}
+
+@test "secrets: --allow-file rejects patterns and warns when unused" {
+  run_pd --no-tree --allow-file 'docs/*'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"exact path"* ]]
+  run_pd --no-tree --allow-file docs/secrets.md
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"did not make it into the dump"* ]]
+}
