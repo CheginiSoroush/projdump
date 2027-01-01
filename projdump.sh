@@ -855,7 +855,18 @@ def _is_placeholder(v):
     v = v.strip().strip(b'"\'').lower()
     return v in PLACEHOLDERS or v.startswith(b'${') or v.startswith(b'<') \
         or b'example' in v or v.startswith(b'your-') or v.startswith(b'your_')
+# Fast path: every pattern below needs one of these markers, so one linear
+# scan can skip the full regex passes when none is present. Without it the
+# quoted-assignment pattern backtracks quadratically inside long runs of
+# name characters, turning one big token-less file into minutes of CPU
+# (audit follow-up: bats test/ hung on the 450 KB --model fixture).
+_FAST_LIT = re.compile(rb'gh[pousr]_|github_pat_|[0-9]{8,10}:|AKIA|AIza|sk-|eyJ')
+_FAST_KW = re.compile(rb'api[_-]?key|access[_-]?token|auth|credential|passwd|'
+                     rb'password|private[_-]?key|secret|token|bearer', re.I)
 def redact(data):
+    if b'PRIVATE KEY' not in data and not _FAST_LIT.search(data) \
+            and not _FAST_KW.search(data):
+        return data, 0          # nothing below can match — done in O(n)
     count = 0
     def sub(pat, repl, flags=0):
         nonlocal data, count
@@ -874,15 +885,18 @@ def redact(data):
     sub(rb'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b',
         b'[REDACTED]')                                              # JWT
     sub(rb'(?i)\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]{10,}', rb'\1 [REDACTED]')
-    # KEY/TOKEN/SECRET/PASSWORD assignments with a quoted value, anywhere
+    # KEY/TOKEN/SECRET/PASSWORD assignments with a quoted value, anywhere.
+    # The name is anchored to its first character (^|[^name-char]) so the
+    # leading [A-Za-z0-9_.-]* cannot restart the scan mid-word and make the
+    # pattern backtrack quadratically; the leftmost match is unchanged.
     def assign_quoted(m):
         nonlocal count
-        if _is_placeholder(m.group(3)):
+        if _is_placeholder(m.group(4)):
             return m.group(0)
         count += 1
-        return m.group(1) + m.group(2) + b'[REDACTED]' + m.group(2)
+        return m.group(1) + m.group(2) + m.group(3) + b'[REDACTED]' + m.group(3)
     data = re.sub(
-        rb"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|auth|credential|passwd|password|private[_-]?key|secret|token)[A-Za-z0-9_.-]*[ \t]*[:=](?!=)[ \t]*)([\"'])((?:(?!\2).){4,}?)\2",
+        rb"(?i)(^|[^A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|auth|credential|passwd|password|private[_-]?key|secret|token)[A-Za-z0-9_.-]*[ \t]*[:=](?!=)[ \t]*)([\"'])((?:(?!\3).){4,}?)\3",
         assign_quoted, data)
     # env-style unquoted assignments at line start: NAME=value
     def assign_env(m):
